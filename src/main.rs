@@ -6,9 +6,7 @@ mod system;
 mod updater;
 
 use api::{ApiError, LoginRequest, LoginResponse, RegisterRequest, UpdatePayload};
-use slint::winit_030::winit::event::WindowEvent;
-use slint::winit_030::winit::window::{CursorIcon, ResizeDirection};
-use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, SharedString, Weak};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -117,66 +115,20 @@ fn main() -> ExitCode {
 }
 
 fn wire_window_controls(ui: &AppWindow) {
+    // Lock window to fixed non-resizable size at the OS level
+    ui.window().with_winit_window(|winit_window| {
+        winit_window.set_resizable(false);
+    });
+
     // Drag window from custom title bar
     {
         let weak = ui.as_weak();
         ui.on_start_drag(move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            if window.get_is_maximized() {
-                return;
-            }
-            window.window().with_winit_window(|winit_window| {
-                let _ = winit_window.drag_window();
-            });
-        });
-    }
-
-    // 8-direction border/corner resize
-    {
-        let weak = ui.as_weak();
-        ui.on_start_resize(move |dir| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            if window.get_is_maximized() {
-                return;
-            }
-            let direction = match dir.as_str() {
-                "n" => Some(ResizeDirection::North),
-                "s" => Some(ResizeDirection::South),
-                "e" => Some(ResizeDirection::East),
-                "w" => Some(ResizeDirection::West),
-                "nw" => Some(ResizeDirection::NorthWest),
-                "ne" => Some(ResizeDirection::NorthEast),
-                "sw" => Some(ResizeDirection::SouthWest),
-                "se" => Some(ResizeDirection::SouthEast),
-                _ => None,
-            };
-            if let Some(d) = direction {
+            if let Some(window) = weak.upgrade() {
                 window.window().with_winit_window(|winit_window| {
-                    let _ = winit_window.drag_resize_window(d);
+                    let _ = winit_window.drag_window();
                 });
             }
-        });
-    }
-
-    // Native diagonal resize cursors on corners
-    {
-        let weak = ui.as_weak();
-        ui.on_set_resize_cursor(move |cursor| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let icon = match cursor.as_str() {
-                "nwse" => CursorIcon::NwseResize,
-                "nesw" => CursorIcon::NeswResize,
-                _ => CursorIcon::Default,
-            };
-            window.window().with_winit_window(|winit_window| {
-                winit_window.set_cursor(icon);
-            });
         });
     }
 
@@ -190,19 +142,6 @@ fn wire_window_controls(ui: &AppWindow) {
         });
     }
 
-    // Maximize / Restore
-    {
-        let weak = ui.as_weak();
-        ui.on_toggle_maximize(move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let next = !window.window().is_maximized();
-            window.window().set_maximized(next);
-            window.set_is_maximized(next);
-        });
-    }
-
     // Close
     {
         let weak = ui.as_weak();
@@ -210,22 +149,6 @@ fn wire_window_controls(ui: &AppWindow) {
             if let Some(window) = weak.upgrade() {
                 let _ = window.hide();
             }
-        });
-    }
-
-    // Keep shadow/radius synced with OS maximize state (e.g., Win+Up / snap)
-    {
-        let weak = ui.as_weak();
-        ui.window().on_winit_window_event(move |winit_window, event| {
-            if matches!(event, WindowEvent::Resized(_)) {
-                if let Some(window) = weak.upgrade() {
-                    let maximized = winit_window.is_maximized();
-                    if window.get_is_maximized() != maximized {
-                        window.set_is_maximized(maximized);
-                    }
-                }
-            }
-            EventResult::Propagate
         });
     }
 }
@@ -320,17 +243,59 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
         });
     }
 
+    // Live format license key input:
+    // - When visible: uppercase 4-character groups separated by '-' (max 20 alphanumeric chars).
+    // - When hidden: raw alphanumeric text capped at 20 chars.
+    // Non-alphanumeric / whitespace characters are preserved so submit-time validation flags them clearly.
+    {
+        let weak = ui.as_weak();
+        ui.on_license_key_edited(move |raw| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let raw_str = raw.as_str();
+            let revealed = window.get_key_revealed();
+            let formatted = format_license_key_if_clean(raw_str, revealed);
+            if formatted != raw_str {
+                window.set_license_key_input(SharedString::from(formatted));
+            }
+        });
+    }
+
+    // Re-format license key immediately when toggling visibility (eye button)
+    {
+        let weak = ui.as_weak();
+        ui.on_license_key_reveal_toggled(move |revealed| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let current = window.get_license_key_input();
+            let formatted = format_license_key_if_clean(current.as_str(), revealed);
+            if formatted != current.as_str() {
+                window.set_license_key_input(SharedString::from(formatted));
+            }
+        });
+    }
+
     // Sign In
     {
         let weak = ui.as_weak();
         let session = Arc::clone(session);
         ui.on_sign_in(move |email, key| {
-            let email = email.trim().to_string();
-            let key = key.trim().to_string();
-            if email.is_empty() || key.is_empty() {
-                set_auth_notice(&weak, "error", "", "Enter your email and license key.");
-                return;
-            }
+            let email = match validate_email(email.as_str()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
+            let key = match validate_license_key(key.as_str()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
             run_login_task(weak.clone(), Arc::clone(&session), email, key, false);
         });
     }
@@ -344,21 +309,31 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                 let s = lock_session(&session);
                 (s.email.clone(), s.licence_key.clone())
             };
-            let email = if email.trim().is_empty() {
+            let raw_email = if email.is_empty() {
                 fallback_email
             } else {
-                email.trim().to_string()
+                email.to_string()
             };
-            let key = if key.trim().is_empty() {
+            let raw_key = if key.is_empty() {
                 fallback_key
             } else {
-                key.trim().to_string()
+                key.to_string()
             };
 
-            if email.is_empty() || key.is_empty() {
-                set_auth_notice(&weak, "error", "", "Enter your email and license key.");
-                return;
-            }
+            let email = match validate_email(&raw_email) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
+            let key = match validate_license_key(&raw_key) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
             run_login_task(weak.clone(), Arc::clone(&session), email, key, false);
         });
     }
@@ -368,14 +343,27 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
         let weak = ui.as_weak();
         let session = Arc::clone(session);
         ui.on_register(move |name, email, key| {
-            let name = name.trim().to_string();
-            let email = email.trim().to_string();
-            let key = key.trim().to_string();
-
-            if name.is_empty() || email.is_empty() || key.is_empty() {
-                set_auth_notice(&weak, "error", "", "Fill in name, email, and license key.");
-                return;
-            }
+            let name = match validate_name(name.as_str()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
+            let email = match validate_email(email.as_str()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
+            let key = match validate_license_key(key.as_str()) {
+                Ok(v) => v,
+                Err(msg) => {
+                    set_auth_notice(&weak, "error", "", msg);
+                    return;
+                }
+            };
 
             if let Some(window) = weak.upgrade() {
                 window.set_is_busy(true);
@@ -1051,3 +1039,145 @@ fn format_expiry(raw: Option<&str>) -> String {
 
     s.to_string()
 }
+
+const LICENSE_KEY_LEN: usize = 20;
+
+/// Formats alphanumeric license key input up to 20 characters:
+/// - `revealed == true`: uppercase 4-character groups separated by `-` (`XXXX-XXXX-XXXX-XXXX-XXXX`).
+/// - `revealed == false`: uppercase unhyphenated text (max 20 characters).
+/// If the input contains spaces or disallowed special characters, returns it unchanged so
+/// submit-time validation surfaces a clear error message to the user.
+fn format_license_key_if_clean(raw: &str, revealed: bool) -> String {
+    if raw.chars().any(|c| c != '-' && !c.is_ascii_alphanumeric()) {
+        return raw.to_string();
+    }
+
+    let clean: String = raw
+        .chars()
+        .filter(|&c| c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .take(LICENSE_KEY_LEN)
+        .collect();
+
+    if !revealed {
+        return clean;
+    }
+
+    let mut out = String::with_capacity(LICENSE_KEY_LEN + 4);
+    for (idx, ch) in clean.chars().enumerate() {
+        if idx > 0 && idx % 4 == 0 {
+            out.push('-');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn validate_name(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter your name.");
+    }
+    let char_count = trimmed.chars().count();
+    if !(2..=64).contains(&char_count) {
+        return Err("Name must be between 2 and 64 characters.");
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '.'))
+    {
+        return Err("Name contains invalid characters.");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_email(raw: &str) -> Result<String, &'static str> {
+    if raw.is_empty() {
+        return Err("Enter your email address.");
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return Err("Email cannot contain spaces.");
+    }
+    if raw.len() > 254 || raw.chars().any(char::is_control) {
+        return Err("Enter a valid email address.");
+    }
+
+    let mut parts = raw.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("Enter a valid email address.");
+    };
+
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
+        return Err("Enter a valid email address.");
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return Err("Enter a valid email address.");
+    }
+    if !local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("Email contains invalid characters.");
+    }
+
+    if domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.starts_with('-')
+        || domain.ends_with('-')
+        || domain.contains("..")
+    {
+        return Err("Enter a valid email address.");
+    }
+
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return Err("Enter a valid email address.");
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err("Email contains invalid characters.");
+        }
+    }
+    if let Some(tld) = labels.last() {
+        if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err("Enter a valid email address.");
+        }
+    }
+
+    Ok(raw.to_ascii_lowercase())
+}
+
+fn validate_license_key(raw: &str) -> Result<String, &'static str> {
+    if raw.is_empty() {
+        return Err("Enter your license key.");
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return Err("License key cannot contain spaces.");
+    }
+
+    if raw.contains('-') {
+        let groups: Vec<&str> = raw.split('-').collect();
+        if groups.len() != 5 || groups.iter().any(|g| g.len() != 4) {
+            if raw.chars().any(|c| c != '-' && !c.is_ascii_alphanumeric()) {
+                return Err("License key must use letters and numbers only.");
+            }
+            return Err("License key must be exactly 20 characters.");
+        }
+    }
+
+    let clean: String = raw.chars().filter(|&c| c != '-').collect();
+    if !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("License key must use letters and numbers only.");
+    }
+    if clean.len() != LICENSE_KEY_LEN {
+        return Err("License key must be exactly 20 characters.");
+    }
+
+    Ok(clean.to_ascii_uppercase())
+}
+
