@@ -30,6 +30,8 @@ const VALIDATED_SESSION_KEYS: &[&str] = &[
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ManagerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -49,6 +51,9 @@ pub struct SavedDotConfig {
     pub username: Option<String>,
     pub email: Option<String>,
     pub status: Option<String>,
+    pub expires_at: Option<String>,
+    pub active_devices: Option<u32>,
+    pub max_devices: Option<u32>,
 }
 
 /// Fields persisted to `.config` after a successful `/v1/license/login` validation.
@@ -212,6 +217,9 @@ pub fn load_dot_config() -> SavedDotConfig {
             "username" | "name" => cfg.username = Some(val.to_string()),
             "email" => cfg.email = Some(val.to_string()),
             "status" => cfg.status = Some(val.to_string()),
+            "expires_at" => cfg.expires_at = Some(val.to_string()),
+            "active_devices" => cfg.active_devices = val.parse::<u32>().ok(),
+            "max_devices" => cfg.max_devices = val.parse::<u32>().ok(),
             _ => {}
         }
     }

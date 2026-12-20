@@ -7,7 +7,7 @@ mod updater;
 
 use api::{ApiError, LoginRequest, LoginResponse, RegisterRequest, UpdatePayload};
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, SharedString, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,8 +23,10 @@ struct PendingUpdate {
 
 #[derive(Default)]
 struct AppSession {
+    username: String,
     email: String,
     licence_key: String,
+    prev_key_text: String,
     device_name: String,
     pending_update: Option<PendingUpdate>,
 }
@@ -53,12 +55,32 @@ fn main() -> ExitCode {
     let device_name = system::get_device_name();
 
     // Prefer validated values from `.config`; fall back to state/keyring (pending registration).
+    let saved_username = dot_cfg
+        .username
+        .clone()
+        .or(state.username)
+        .unwrap_or_default();
     let saved_email = dot_cfg.email.clone().or(state.email).unwrap_or_default();
+    let saved_status = dot_cfg.status.clone().or(state.status).unwrap_or_default();
     let saved_key = dot_cfg
         .license_key
         .clone()
         .or_else(config::load_license_key)
         .unwrap_or_default();
+
+    let has_validated_user = dot_cfg
+        .email
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty())
+        && dot_cfg
+            .license_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+        && !saved_status.eq_ignore_ascii_case("pending");
+
+    let dot_expires_at = dot_cfg.expires_at.clone();
+    let dot_active_devices = dot_cfg.active_devices;
+    let dot_max_devices = dot_cfg.max_devices;
 
     ui.set_dark_theme(dark_theme);
     ui.set_installed_version(SharedString::from(config::display_version(&installed_ver)));
@@ -66,8 +88,10 @@ fn main() -> ExitCode {
     ui.set_license_key_input(SharedString::from(&saved_key));
 
     let session = Arc::new(Mutex::new(AppSession {
+        username: saved_username.clone(),
         email: saved_email.clone(),
         licence_key: saved_key.clone(),
+        prev_key_text: saved_key.clone(),
         device_name,
         pending_update: None,
     }));
@@ -85,16 +109,56 @@ fn main() -> ExitCode {
             ui.set_server_url_input(SharedString::from(&worker_url));
             ui.set_server_host(SharedString::from(config::extract_server_host(&worker_url)));
 
-            // Step (ii) pending registration OR Step (iii) validated `.config`:
-            // Whenever email + license_key exist, validate online and auto-check latest release on success.
             if !saved_email.trim().is_empty() && !saved_key.trim().is_empty() {
-                run_login_task(
-                    ui.as_weak(),
-                    Arc::clone(&session),
-                    saved_email,
-                    saved_key,
-                    true,
-                );
+                if saved_status.eq_ignore_ascii_case("pending") {
+                    // Pending registration: show pending screen and check if admin approved it.
+                    show_pending_view(
+                        &ui,
+                        &saved_username,
+                        &saved_email,
+                        &saved_key,
+                        "Waiting for administrator approval.",
+                        false,
+                    );
+                    run_login_task(
+                        ui.as_weak(),
+                        Arc::clone(&session),
+                        saved_email,
+                        saved_key,
+                        true,
+                    );
+                } else if has_validated_user {
+                    // Saved validated user data exists in `.config`:
+                    // Open Dashboard immediately and just check for updates.
+                    apply_user_profile(
+                        &ui,
+                        &saved_username,
+                        &saved_email,
+                        &saved_key,
+                        if saved_status.is_empty() {
+                            "active"
+                        } else {
+                            &saved_status
+                        },
+                        dot_active_devices,
+                        dot_max_devices,
+                        dot_expires_at.as_deref(),
+                    );
+                    ui.set_is_pending(false);
+                    ui.set_show_user_panel(false);
+                    ui.set_show_panel_key(false);
+                    ui.set_is_authenticated(true);
+                    run_update_check_task(ui.as_weak(), Arc::clone(&session));
+                } else {
+                    // Fallback (credentials present only in state/keyring): validate first.
+                    run_login_task(
+                        ui.as_weak(),
+                        Arc::clone(&session),
+                        saved_email,
+                        saved_key,
+                        true,
+                    );
+                }
             }
         }
         Err(_) => {
@@ -186,7 +250,36 @@ fn wire_server_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                     )));
                     window.set_needs_server_setup(false);
 
-                    // If user already had saved email + license key, check status immediately.
+                    // If validated user data already exists in `.config`, just check for updates.
+                    let dot_cfg = config::load_dot_config();
+                    let status = dot_cfg.status.as_deref().unwrap_or("active");
+                    if let (Some(email), Some(key)) = (dot_cfg.email.clone(), dot_cfg.license_key.clone())
+                    {
+                        if !email.trim().is_empty()
+                            && !key.trim().is_empty()
+                            && !status.eq_ignore_ascii_case("pending")
+                        {
+                            let name = dot_cfg.username.clone().unwrap_or_default();
+                            apply_user_profile(
+                                &window,
+                                &name,
+                                &email,
+                                &key,
+                                status,
+                                dot_cfg.active_devices,
+                                dot_cfg.max_devices,
+                                dot_cfg.expires_at.as_deref(),
+                            );
+                            window.set_is_pending(false);
+                            window.set_show_user_panel(false);
+                            window.set_show_panel_key(false);
+                            window.set_is_authenticated(true);
+                            run_update_check_task(weak.clone(), Arc::clone(&session));
+                            return;
+                        }
+                    }
+
+                    // Otherwise if pending/unvalidated credentials exist, check status via login.
                     let (email, key) = {
                         let s = lock_session(&session);
                         (s.email.clone(), s.licence_key.clone())
@@ -243,36 +336,46 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
         });
     }
 
-    // Live format license key input:
-    // - When visible: uppercase 4-character groups separated by '-' (max 20 alphanumeric chars).
-    // - When hidden: raw alphanumeric text capped at 20 chars.
-    // Non-alphanumeric / whitespace characters are preserved so submit-time validation flags them clearly.
+    // Synchronous live formatter for license key input preserving exact caret position
+    // across typing, pasting, backspacing, and visibility toggles.
     {
-        let weak = ui.as_weak();
-        ui.on_license_key_edited(move |raw| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let raw_str = raw.as_str();
-            let revealed = window.get_key_revealed();
-            let formatted = format_license_key_if_clean(raw_str, revealed);
-            if formatted != raw_str {
-                window.set_license_key_input(SharedString::from(formatted));
+        let session = Arc::clone(session);
+        ui.on_format_license_key(move |raw, revealed, move_to_end| {
+            let mut s = lock_session(&session);
+            let (formatted, cursor) =
+                format_license_key_with_cursor(&s.prev_key_text, raw.as_str(), revealed, move_to_end);
+            s.prev_key_text = formatted.clone();
+            FormattedKey {
+                text: SharedString::from(formatted),
+                cursor,
             }
         });
     }
 
-    // Re-format license key immediately when toggling visibility (eye button)
+    // Leave Pending Approval view to Sign In (false) or Register New (true)
     {
         let weak = ui.as_weak();
-        ui.on_license_key_reveal_toggled(move |revealed| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let current = window.get_license_key_input();
-            let formatted = format_license_key_if_clean(current.as_str(), revealed);
-            if formatted != current.as_str() {
-                window.set_license_key_input(SharedString::from(formatted));
+        let session = Arc::clone(session);
+        ui.on_leave_pending(move |to_register| {
+            let _ = config::delete_license_key();
+            let mut state = config::load_state();
+            state.username = None;
+            state.email = None;
+            state.status = None;
+            let _ = config::save_state(&state);
+
+            {
+                let mut s = lock_session(&session);
+                s.username.clear();
+                s.email.clear();
+                s.licence_key.clear();
+                s.prev_key_text.clear();
+                s.pending_update = None;
+            }
+
+            if let Some(window) = weak.upgrade() {
+                reset_to_auth_view(&window, "", false);
+                window.set_is_register_mode(to_register);
             }
         });
     }
@@ -399,12 +502,14 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                         Ok(resp) => {
                             {
                                 let mut s = lock_session(&session_bg);
+                                s.username = name.clone();
                                 s.email = email.clone();
                                 s.licence_key = key.clone();
                             }
                             let _ = config::save_license_key(&key);
                             let mut state = config::load_state();
-                            state.email = Some(email);
+                            state.username = Some(name.clone());
+                            state.email = Some(email.clone());
                             state.status =
                                 Some(resp.status.unwrap_or_else(|| "pending".to_string()));
                             let _ = config::save_state(&state);
@@ -412,25 +517,23 @@ fn wire_auth_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                             let msg = resp.message.unwrap_or_else(|| {
                                 "Request submitted. Status will update once approved.".to_string()
                             });
-                            window.set_auth_notice_kind(SharedString::from("pending"));
-                            window.set_auth_notice_title(SharedString::from("Pending verification"));
-                            window.set_auth_notice_message(SharedString::from(msg));
+                            show_pending_view(&window, &name, &email, &key, &msg, false);
                         }
                         Err(ApiError::Pending(msg)) => {
                             {
                                 let mut s = lock_session(&session_bg);
+                                s.username = name.clone();
                                 s.email = email.clone();
                                 s.licence_key = key.clone();
                             }
                             let _ = config::save_license_key(&key);
                             let mut state = config::load_state();
-                            state.email = Some(email);
+                            state.username = Some(name.clone());
+                            state.email = Some(email.clone());
                             state.status = Some("pending".to_string());
                             let _ = config::save_state(&state);
 
-                            window.set_auth_notice_kind(SharedString::from("pending"));
-                            window.set_auth_notice_title(SharedString::from("Pending verification"));
-                            window.set_auth_notice_message(SharedString::from(msg));
+                            show_pending_view(&window, &name, &email, &key, &msg, false);
                         }
                         Err(ApiError::AlreadyActive(msg)) => {
                             window.set_auth_notice_kind(SharedString::from("info"));
@@ -458,14 +561,17 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
             let _ = config::clear_validated_from_dot_config();
             let _ = config::delete_license_key();
             let mut state = config::load_state();
+            state.username = None;
             state.email = None;
             state.status = None;
             let _ = config::save_state(&state);
 
             {
                 let mut s = lock_session(&session);
+                s.username.clear();
                 s.email.clear();
                 s.licence_key.clear();
+                s.prev_key_text.clear();
                 s.pending_update = None;
             }
 
@@ -494,6 +600,7 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
             }
 
             let weak_bg = weak.clone();
+            let session_bg = Arc::clone(&session);
 
             thread::spawn(move || {
                 let device_id = system::get_device_id();
@@ -521,8 +628,11 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
 
                     match result {
                         Ok(resp) => {
+                            if let Some(name) = resp.name.clone() {
+                                lock_session(&session_bg).username = name;
+                            }
                             persist_validated_session(&email, &key, &current_version, &resp);
-                            apply_login_response(&window, &email, &resp);
+                            apply_login_response(&window, &email, &key, &resp);
                             window.set_dashboard_notice(SharedString::default());
                             window.set_dashboard_notice_error(false);
                         }
@@ -532,10 +642,15 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                         }
                         Err(ApiError::Pending(msg)) => {
                             let _ = config::clear_validated_from_dot_config();
-                            window.set_is_authenticated(false);
-                            window.set_auth_notice_kind(SharedString::from("pending"));
-                            window.set_auth_notice_title(SharedString::from("Pending admin approval"));
-                            window.set_auth_notice_message(SharedString::from(msg));
+                            let pending_name = lock_session(&session_bg).username.clone();
+                            let mut state = config::load_state();
+                            if !pending_name.is_empty() {
+                                state.username = Some(pending_name.clone());
+                            }
+                            state.email = Some(email.clone());
+                            state.status = Some("pending".to_string());
+                            let _ = config::save_state(&state);
+                            show_pending_view(&window, &pending_name, &email, &key, &msg, false);
                         }
                         Err(err) => {
                             window.set_dashboard_notice(SharedString::from(err.display_message()));
@@ -579,6 +694,7 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                             let _ = config::clear_validated_from_dot_config();
                             let _ = config::delete_license_key();
                             let mut state = config::load_state();
+                            state.username = None;
                             state.email = None;
                             state.status = None;
                             state.pending_history_id = None;
@@ -586,8 +702,10 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
 
                             {
                                 let mut s = lock_session(&session_bg);
+                                s.username.clear();
                                 s.email.clear();
                                 s.licence_key.clear();
+                                s.prev_key_text.clear();
                                 s.pending_update = None;
                             }
                             reset_to_auth_view(&window, "This PC has been deactivated.", false);
@@ -672,7 +790,9 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                             lock_session(&session_bg).pending_update = None;
                             window.set_update_available(false);
                             window.set_update_up_to_date(true);
-                            window.set_update_notes(SharedString::default());
+                            window.set_update_status(SharedString::from("latest"));
+                            window.set_latest_version(SharedString::default());
+                            window.set_release_notes(ModelRc::default());
                             window.set_update_progress(1.0);
                             window.set_update_state_text(SharedString::from("Up to date"));
                             window.set_update_error(SharedString::default());
@@ -752,12 +872,20 @@ fn run_login_task(
                 Ok(resp) => {
                     {
                         let mut s = lock_session(&session);
+                        if let Some(name) = resp.name.clone() {
+                            s.username = name;
+                        }
                         s.email = email.clone();
                         s.licence_key = key.clone();
+                        s.prev_key_text = key.clone();
                     }
                     persist_validated_session(&email, &key, &current_version, &resp);
 
-                    apply_login_response(&window, &email, &resp);
+                    apply_login_response(&window, &email, &key, &resp);
+                    window.set_is_pending(false);
+                    window.set_pending_message(SharedString::default());
+                    window.set_show_user_panel(false);
+                    window.set_show_panel_key(false);
                     window.set_is_authenticated(true);
                     window.set_dashboard_notice(SharedString::default());
 
@@ -765,37 +893,48 @@ fn run_login_task(
                     run_update_check_task(weak_for_update, session_for_update);
                 }
                 Err(ApiError::Pending(msg)) => {
-                    {
+                    let pending_name = {
                         let mut s = lock_session(&session);
                         s.email = email.clone();
                         s.licence_key = key.clone();
-                    }
+                        s.username.clone()
+                    };
                     let _ = config::save_license_key(&key);
                     let mut state = config::load_state();
-                    state.email = Some(email);
+                    if !pending_name.is_empty() {
+                        state.username = Some(pending_name.clone());
+                    }
+                    state.email = Some(email.clone());
                     state.status = Some("pending".to_string());
                     let _ = config::save_state(&state);
 
-                    window.set_is_authenticated(false);
-                    window.set_auth_notice_kind(SharedString::from("pending"));
-                    window.set_auth_notice_title(SharedString::from("Pending admin approval"));
-                    window.set_auth_notice_message(SharedString::from(msg));
+                    show_pending_view(&window, &pending_name, &email, &key, &msg, false);
                 }
                 Err(ApiError::Offline(msg)) => {
                     window.set_is_authenticated(false);
-                    window.set_auth_notice_kind(SharedString::from(if is_auto_launch {
-                        "info"
+                    if window.get_is_pending() {
+                        window.set_auth_notice_kind(SharedString::from("error"));
+                        window.set_pending_message(SharedString::from(msg));
                     } else {
-                        "error"
-                    }));
-                    window.set_auth_notice_title(SharedString::default());
-                    window.set_auth_notice_message(SharedString::from(msg));
+                        window.set_auth_notice_kind(SharedString::from(if is_auto_launch {
+                            "info"
+                        } else {
+                            "error"
+                        }));
+                        window.set_auth_notice_title(SharedString::default());
+                        window.set_auth_notice_message(SharedString::from(msg));
+                    }
                 }
                 Err(err) => {
                     window.set_is_authenticated(false);
-                    window.set_auth_notice_kind(SharedString::from("error"));
-                    window.set_auth_notice_title(SharedString::default());
-                    window.set_auth_notice_message(SharedString::from(err.display_message()));
+                    if window.get_is_pending() {
+                        window.set_auth_notice_kind(SharedString::from("error"));
+                        window.set_pending_message(SharedString::from(err.display_message()));
+                    } else {
+                        window.set_auth_notice_kind(SharedString::from("error"));
+                        window.set_auth_notice_title(SharedString::default());
+                        window.set_auth_notice_message(SharedString::from(err.display_message()));
+                    }
                 }
             }
         });
@@ -811,8 +950,12 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
     if let Some(window) = weak.upgrade() {
         window.set_is_busy(true);
         window.set_update_error(SharedString::default());
+        window.set_update_status(SharedString::from("checking"));
         window.set_update_state_text(SharedString::from("Checking..."));
         window.set_update_up_to_date(false);
+        window.set_update_available(false);
+        window.set_latest_version(SharedString::default());
+        window.set_release_notes(ModelRc::default());
     }
 
     thread::spawn(move || {
@@ -843,13 +986,19 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
                         lock_session(&session).pending_update = None;
                         window.set_update_available(false);
                         window.set_update_up_to_date(true);
-                        window.set_update_notes(SharedString::default());
+                        window.set_update_status(SharedString::from("latest"));
+                        window.set_latest_version(SharedString::default());
+                        window.set_release_notes(ModelRc::default());
+                        window.set_update_error(SharedString::default());
                         window.set_update_state_text(SharedString::from("Up to date"));
                         return;
                     }
 
                     let Some(payload) = resp.data else {
                         window.set_update_available(false);
+                        window.set_update_up_to_date(false);
+                        window.set_update_status(SharedString::from("error"));
+                        window.set_release_notes(ModelRc::default());
                         window.set_update_error(SharedString::from(
                             "Update metadata is incomplete.",
                         ));
@@ -865,14 +1014,18 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
                         .to_string();
                     if version.is_empty() {
                         window.set_update_available(false);
+                        window.set_update_up_to_date(false);
+                        window.set_update_status(SharedString::from("error"));
+                        window.set_release_notes(ModelRc::default());
                         window.set_update_error(SharedString::from(
                             "Update version metadata is missing.",
                         ));
+                        window.set_update_state_text(SharedString::from("Check failed"));
                         return;
                     }
 
                     let history_id = resp.history_id.unwrap_or_default();
-                    let notes = resp.notes.unwrap_or_default().trim().to_string();
+                    let note_items = parse_release_notes(resp.notes.as_ref(), resp.release.as_ref());
 
                     lock_session(&session).pending_update = Some(PendingUpdate {
                         history_id,
@@ -882,20 +1035,100 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
 
                     window.set_update_available(true);
                     window.set_update_up_to_date(false);
-                    window.set_update_notes(SharedString::from(notes));
+                    window.set_update_status(SharedString::from("available"));
+                    window.set_latest_version(SharedString::from(format!("v{version}")));
+                    window.set_release_notes(ModelRc::new(VecModel::from(note_items)));
+                    window.set_update_error(SharedString::default());
                     window.set_update_state_text(SharedString::from(format!(
                         "v{version} available"
                     )));
                 }
+                Err(ApiError::Pending(msg)) => {
+                    let _ = config::clear_validated_from_dot_config();
+                    let (pending_name, pending_email) = {
+                        let s = lock_session(&session);
+                        (s.username.clone(), s.email.clone())
+                    };
+                    let mut state = config::load_state();
+                    if !pending_name.is_empty() {
+                        state.username = Some(pending_name.clone());
+                    }
+                    if !pending_email.is_empty() {
+                        state.email = Some(pending_email.clone());
+                    }
+                    state.status = Some("pending".to_string());
+                    let _ = config::save_state(&state);
+                    show_pending_view(&window, &pending_name, &pending_email, &key, &msg, false);
+                }
                 Err(err) => {
                     window.set_update_available(false);
                     window.set_update_up_to_date(false);
+                    window.set_update_status(SharedString::from("error"));
+                    window.set_latest_version(SharedString::default());
+                    window.set_release_notes(ModelRc::default());
                     window.set_update_state_text(SharedString::from("Check failed"));
                     window.set_update_error(SharedString::from(err.display_message()));
                 }
             }
         });
     });
+}
+
+/// Parses release notes into individual bullet items.
+/// Handles JSON arrays encoded as strings (e.g. `["Item 1", "Item 2"]`), native JSON arrays,
+/// or newline-separated plain text fallbacks.
+fn parse_release_notes(
+    notes: Option<&serde_json::Value>,
+    release: Option<&serde_json::Value>,
+) -> Vec<SharedString> {
+    let source = notes.filter(|v| !v.is_null()).or(release.filter(|v| !v.is_null()));
+    let Some(value) = source else {
+        return Vec::new();
+    };
+
+    fn extract_array_items(arr: &[serde_json::Value]) -> Vec<SharedString> {
+        arr.iter()
+            .filter_map(|item| match item {
+                serde_json::Value::String(s) => {
+                    let clean = s.trim();
+                    if clean.is_empty() {
+                        None
+                    } else {
+                        Some(SharedString::from(clean))
+                    }
+                }
+                serde_json::Value::Number(n) => Some(SharedString::from(n.to_string())),
+                serde_json::Value::Bool(b) => Some(SharedString::from(b.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    match value {
+        serde_json::Value::Array(arr) => extract_array_items(arr),
+        serde_json::Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            if trimmed.starts_with('[') {
+                if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
+                    return extract_array_items(&arr);
+                }
+            }
+            trimmed
+                .lines()
+                .map(|line| {
+                    line.trim()
+                        .trim_start_matches(['-', '*', '•'])
+                        .trim()
+                })
+                .filter(|line| !line.is_empty())
+                .map(SharedString::from)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn persist_validated_session(email: &str, key: &str, version: &str, resp: &LoginResponse) {
@@ -915,6 +1148,9 @@ fn persist_validated_session(email: &str, key: &str, version: &str, resp: &Login
     let _ = config::save_license_key(key);
 
     let mut state = config::load_state();
+    if let Some(name) = resp.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        state.username = Some(name.to_string());
+    }
     state.email = Some(email.to_string());
     state.status = Some(resp.status.clone().unwrap_or_else(|| "active".to_string()));
     let _ = config::save_state(&state);
@@ -943,21 +1179,80 @@ fn retry_pending_completion(licence_key: &str, device_id: &str, installed_versio
     }
 }
 
-fn apply_login_response(window: &AppWindow, email: &str, resp: &LoginResponse) {
-    let (label, tone) = format_status(resp.status.as_deref().unwrap_or("active"));
+fn show_pending_view(
+    window: &AppWindow,
+    username: &str,
+    email: &str,
+    key: &str,
+    message: &str,
+    is_error: bool,
+) {
+    window.set_is_authenticated(false);
+    window.set_show_user_panel(false);
+    window.set_show_panel_key(false);
+    window.set_is_pending(true);
+    window.set_pending_username(SharedString::from(username.trim()));
+    window.set_pending_email(SharedString::from(email.trim()));
+    window.set_pending_key_masked(SharedString::from(mask_license_key_partial(key)));
+    window.set_pending_message(SharedString::from(message));
+    window.set_auth_notice_kind(SharedString::from(if is_error { "error" } else { "pending" }));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_user_profile(
+    window: &AppWindow,
+    name: &str,
+    email: &str,
+    key: &str,
+    status: &str,
+    active_devices: Option<u32>,
+    max_devices: Option<u32>,
+    expires_at: Option<&str>,
+) {
+    let (label, tone) = format_status(status);
+    let display_name = name.trim();
+    let avatar_initial = first_avatar_initial(display_name, email);
+
     window.set_status_label(SharedString::from(label));
     window.set_status_tone(SharedString::from(tone));
+    window.set_user_name(SharedString::from(display_name));
+    window.set_user_initial(SharedString::from(avatar_initial));
     window.set_user_email(SharedString::from(email));
+    window.set_panel_license_key_masked(SharedString::from("••••-••••-••••-••••-••••"));
+    window.set_panel_license_key_formatted(SharedString::from(format_license_key_full(key)));
 
-    let active = resp.active_devices.unwrap_or(1);
-    let max = resp.max_devices.unwrap_or(1);
+    let active = active_devices.unwrap_or(1);
+    let max = max_devices.unwrap_or(1);
     let device_word = if max == 1 { "device" } else { "devices" };
     window.set_device_usage(SharedString::from(format!("{active} / {max} {device_word}")));
-    window.set_expiry_label(SharedString::from(format_expiry(resp.expires_at.as_deref())));
+    window.set_expiry_label(SharedString::from(format_expiry(expires_at)));
+}
+
+fn apply_login_response(window: &AppWindow, email: &str, key: &str, resp: &LoginResponse) {
+    apply_user_profile(
+        window,
+        resp.name.as_deref().unwrap_or(""),
+        email,
+        key,
+        resp.status.as_deref().unwrap_or("active"),
+        resp.active_devices,
+        resp.max_devices,
+        resp.expires_at.as_deref(),
+    );
 }
 
 fn reset_to_auth_view(window: &AppWindow, info_message: &str, is_error: bool) {
     window.set_is_authenticated(false);
+    window.set_is_pending(false);
+    window.set_pending_username(SharedString::default());
+    window.set_pending_email(SharedString::default());
+    window.set_pending_key_masked(SharedString::default());
+    window.set_pending_message(SharedString::default());
+    window.set_show_user_panel(false);
+    window.set_show_panel_key(false);
+    window.set_user_name(SharedString::default());
+    window.set_user_initial(SharedString::from("U"));
+    window.set_panel_license_key_formatted(SharedString::default());
     window.set_is_register_mode(false);
     window.set_license_key_input(SharedString::default());
     window.set_email_input(SharedString::default());
@@ -965,7 +1260,9 @@ fn reset_to_auth_view(window: &AppWindow, info_message: &str, is_error: bool) {
     window.set_key_revealed(false);
     window.set_update_available(false);
     window.set_update_up_to_date(false);
-    window.set_update_notes(SharedString::default());
+    window.set_update_status(SharedString::from("idle"));
+    window.set_latest_version(SharedString::default());
+    window.set_release_notes(ModelRc::default());
     window.set_update_progress(0.0);
     window.set_update_error(SharedString::default());
     window.set_update_state_text(SharedString::from("Check to verify latest version"));
@@ -987,6 +1284,9 @@ fn set_auth_notice(weak: &Weak<AppWindow>, kind: &str, title: &str, message: &st
         window.set_auth_notice_kind(SharedString::from(kind));
         window.set_auth_notice_title(SharedString::from(title));
         window.set_auth_notice_message(SharedString::from(message));
+        if window.get_is_pending() {
+            window.set_pending_message(SharedString::from(message));
+        }
     }
 }
 
@@ -1042,26 +1342,24 @@ fn format_expiry(raw: Option<&str>) -> String {
 
 const LICENSE_KEY_LEN: usize = 20;
 
-/// Formats alphanumeric license key input up to 20 characters:
-/// - `revealed == true`: uppercase 4-character groups separated by `-` (`XXXX-XXXX-XXXX-XXXX-XXXX`).
-/// - `revealed == false`: uppercase unhyphenated text (max 20 characters).
-/// If the input contains spaces or disallowed special characters, returns it unchanged so
-/// submit-time validation surfaces a clear error message to the user.
-fn format_license_key_if_clean(raw: &str, revealed: bool) -> String {
-    if raw.chars().any(|c| c != '-' && !c.is_ascii_alphanumeric()) {
-        return raw.to_string();
-    }
+/// Returns the uppercase first letter of the user's name (falling back to email, then "U").
+fn first_avatar_initial(name: &str, email: &str) -> String {
+    name.trim()
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .or_else(|| email.trim().chars().find(|c| c.is_alphanumeric()))
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "U".to_string())
+}
 
+/// Formats a clean license key into uppercase 4-character groups separated by `-`.
+fn format_license_key_full(raw: &str) -> String {
     let clean: String = raw
         .chars()
-        .filter(|&c| c != '-')
+        .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase())
         .take(LICENSE_KEY_LEN)
         .collect();
-
-    if !revealed {
-        return clean;
-    }
 
     let mut out = String::with_capacity(LICENSE_KEY_LEN + 4);
     for (idx, ch) in clean.chars().enumerate() {
@@ -1071,6 +1369,114 @@ fn format_license_key_if_clean(raw: &str, revealed: bool) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Partially masks a license key so only the first and last characters of each 4-char group show
+/// (e.g., `ABCD-EFGH-IJKL-MNOP-QRST` -> `A••D-E••H-I••L-M••P-Q••T`).
+fn mask_license_key_partial(raw: &str) -> String {
+    let clean: Vec<char> = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .take(LICENSE_KEY_LEN)
+        .collect();
+
+    let mut out = String::with_capacity(LICENSE_KEY_LEN + 12);
+    for (g_idx, chunk) in clean.chunks(4).enumerate() {
+        if g_idx > 0 {
+            out.push('-');
+        }
+        for (c_idx, &ch) in chunk.iter().enumerate() {
+            if c_idx == 0 || c_idx + 1 == chunk.len() {
+                out.push(ch);
+            } else {
+                out.push('•');
+            }
+        }
+    }
+    out
+}
+
+/// Formats alphanumeric license key input up to 20 characters and computes the exact UTF-8 byte
+/// offset for the text cursor by comparing `prev` and `raw` via longest common prefix and suffix.
+/// When `raw` contains disallowed characters, returns it unchanged with `cursor = -1` so the caret
+/// stays put and submit-time validation reports the error clearly.
+fn format_license_key_with_cursor(
+    prev: &str,
+    raw: &str,
+    revealed: bool,
+    move_to_end: bool,
+) -> (String, i32) {
+    if raw.chars().any(|c| c != '-' && !c.is_ascii_alphanumeric()) {
+        return (raw.to_string(), -1);
+    }
+
+    let clean: String = raw
+        .chars()
+        .filter(|&c| c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .take(LICENSE_KEY_LEN)
+        .collect();
+
+    let formatted = if !revealed {
+        clean
+    } else {
+        let mut out = String::with_capacity(LICENSE_KEY_LEN + 4);
+        for (idx, ch) in clean.chars().enumerate() {
+            if idx > 0 && idx % 4 == 0 {
+                out.push('-');
+            }
+            out.push(ch);
+        }
+        out
+    };
+
+    if move_to_end {
+        return (formatted.clone(), formatted.len() as i32);
+    }
+
+    // Longest common prefix in UTF-8 bytes
+    let prefix_bytes: usize = prev
+        .chars()
+        .zip(raw.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+
+    // Longest common suffix in UTF-8 bytes strictly after prefix_bytes
+    let suffix_bytes: usize = prev[prefix_bytes..]
+        .chars()
+        .rev()
+        .zip(raw[prefix_bytes..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+
+    let raw_cursor = raw.len().saturating_sub(suffix_bytes);
+    let alnum_before = raw[..raw_cursor]
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .count()
+        .min(LICENSE_KEY_LEN);
+
+    let new_cursor = if alnum_before == 0 {
+        0
+    } else {
+        let mut seen = 0usize;
+        let mut pos = formatted.len();
+        for (idx, ch) in formatted.char_indices() {
+            if ch.is_ascii_alphanumeric() {
+                seen += 1;
+                if seen == alnum_before {
+                    pos = idx + ch.len_utf8();
+                    break;
+                }
+            }
+        }
+        pos
+    };
+
+    (formatted, new_cursor as i32)
 }
 
 fn validate_name(raw: &str) -> Result<String, &'static str> {

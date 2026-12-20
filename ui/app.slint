@@ -1,5 +1,10 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 
+export struct FormattedKey {
+    text: string,
+    cursor: int,
+}
+
 export global Theme {
     in-out property <bool> dark: true;
 
@@ -242,15 +247,140 @@ component SecondaryButton inherits Rectangle {
     }
 }
 
+component EyeIcon inherits Rectangle {
+    in property <bool> revealed: false;
+    in property <color> stroke-color: Theme.text-muted;
+
+    width: 15px;
+    height: 11px;
+    background: transparent;
+
+    Path {
+        width: 15px;
+        height: 11px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 15;
+        viewbox-height: 11;
+        stroke: root.stroke-color;
+        stroke-width: 1.3px;
+        fill: transparent;
+        commands: "M 0.5 5.5 C 3.2 0.8 11.8 0.8 14.5 5.5 C 11.8 10.2 3.2 10.2 0.5 5.5 Z";
+    }
+
+    Rectangle {
+        width: 4px;
+        height: 4px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: root.stroke-color;
+    }
+
+    if root.revealed : Path {
+        width: 15px;
+        height: 11px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 15;
+        viewbox-height: 11;
+        stroke: root.stroke-color;
+        stroke-width: 1.3px;
+        fill: transparent;
+        commands: "M 1.5 10.5 L 13.5 0.5";
+    }
+}
+
+component AvatarButton inherits Rectangle {
+    in property <string> initial: "U";
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: active
+        ? Theme.accent-hover
+        : ta.pressed ? Theme.accent-pressed
+        : ta.has-hover ? Theme.accent-hover
+        : Theme.accent;
+    border-width: active ? 2px : 1px;
+    border-color: active
+        ? (Theme.dark ? rgba(255, 255, 255, 0.72) : rgba(79, 91, 213, 0.45))
+        : (Theme.dark ? rgba(255, 255, 255, 0.16) : rgba(0, 0, 0, 0.10));
+
+    Text {
+        text: root.initial != "" ? root.initial : "U";
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #FFFFFF;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component RefreshIconButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ta.has-hover && enabled ? Theme.border-strong : Theme.border;
+    background: !enabled ? Theme.surface-subtle
+        : ta.pressed ? Theme.btn-ghost-pressed
+        : ta.has-hover ? Theme.btn-secondary-hover
+        : Theme.btn-secondary-bg;
+
+    Path {
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: !enabled ? Theme.text-muted : (ta.has-hover ? Theme.text : Theme.text-secondary);
+        stroke-width: 1.45px;
+        fill: transparent;
+        commands: "M 12 7 C 12 9.76 9.76 12 7 12 C 4.24 12 2 9.76 2 7 C 2 4.24 4.24 2 7 2 C 8.85 2 10.46 3.0 11.33 4.5 M 11.6 1.8 L 11.6 4.7 L 8.7 4.7";
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 component InputField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
     in property <bool> is-password: false;
     in-out property <bool> reveal: false;
     in property <bool> enabled: true;
+    in property <bool> format-as-license-key: false;
     callback accepted;
     callback edited(string);
-    callback reveal-toggled(bool);
+    callback format-key(string, bool, bool) -> FormattedKey;
+
+    function apply-key-format(res: FormattedKey) {
+        if input.text != res.text {
+            input.text = res.text;
+        }
+        if res.cursor >= 0 {
+            input.set-selection-offsets(res.cursor, res.cursor);
+        }
+    }
 
     height: 38px;
     border-radius: 8px;
@@ -291,7 +421,13 @@ component InputField inherits Rectangle {
                 selection-background-color: Theme.accent;
                 selection-foreground-color: #FFFFFF;
                 accepted => { root.accepted(); }
-                edited => { root.edited(self.text); }
+                edited => {
+                    if root.format-as-license-key {
+                        root.apply-key-format(root.format-key(self.text, root.reveal, false));
+                    } else {
+                        root.edited(self.text);
+                    }
+                }
             }
         }
 
@@ -302,42 +438,20 @@ component InputField inherits Rectangle {
             border-radius: 5px;
             background: eye-ta.has-hover ? Theme.btn-ghost-hover : transparent;
 
-            Path {
-                width: 15px;
-                height: 11px;
+            EyeIcon {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                stroke: root.reveal ? Theme.text : Theme.text-muted;
-                stroke-width: 1.3px;
-                fill: transparent;
-                commands: "M 0.5 5.5 Q 7.5 -1.5 14.5 5.5 Q 7.5 12.5 0.5 5.5 Z";
-            }
-
-            Rectangle {
-                width: 4px;
-                height: 4px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                border-radius: 2px;
-                background: root.reveal ? Theme.text : Theme.text-muted;
-            }
-
-            if root.reveal : Path {
-                width: 15px;
-                height: 11px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                stroke: Theme.text;
-                stroke-width: 1.3px;
-                fill: transparent;
-                commands: "M 1.5 10.5 L 13.5 0.5";
+                revealed: root.reveal;
+                stroke-color: root.reveal ? Theme.text : Theme.text-muted;
             }
 
             eye-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     root.reveal = !root.reveal;
-                    root.reveal-toggled(root.reveal);
+                    if root.format-as-license-key {
+                        root.apply-key-format(root.format-key(input.text, root.reveal, true));
+                    }
                 }
             }
         }
@@ -415,8 +529,15 @@ export component AppWindow inherits Window {
     // Navigation & busy state
     in-out property <bool> is-authenticated: false;
     in-out property <bool> needs-server-setup: false;
+    in-out property <bool> is-pending: false;
     in-out property <bool> is-register-mode: false;
     in-out property <bool> is-busy: false;
+
+    // Pending approval details (masked key shows only first & last char of each 4-char group)
+    in-out property <string> pending-username: "";
+    in-out property <string> pending-email: "";
+    in-out property <string> pending-key-masked: "";
+    in-out property <string> pending-message: "";
 
     // Remote Server URL setup
     in-out property <string> server-url-input: "";
@@ -434,18 +555,27 @@ export component AppWindow inherits Window {
     in-out property <string> auth-notice-title: "";
     in-out property <string> auth-notice-message: "";
 
-    // License dashboard state
+    // License dashboard & User Panel state
+    in-out property <bool> show-user-panel: false;
+    in-out property <bool> show-panel-key: false;
     in-out property <string> status-label: "Active";
     in-out property <string> status-tone: "active";
+    in-out property <string> user-name: "";
+    in-out property <string> user-initial: "U";
     in-out property <string> user-email: "";
+    in-out property <string> panel-license-key-masked: "••••-••••-••••-••••-••••";
+    in-out property <string> panel-license-key-formatted: "";
     in-out property <string> device-usage: "1 / 1 devices";
     in-out property <string> expiry-label: "Lifetime";
 
     // Updater state
     in-out property <string> installed-version: "Not installed";
+    in-out property <string> latest-version: "";
+    // "idle" | "checking" | "available" | "latest" | "error"
+    in-out property <string> update-status: "idle";
     in-out property <string> update-state-text: "Check to verify latest version";
     in-out property <bool> update-available: false;
-    in-out property <string> update-notes: "";
+    in-out property <[string]> release-notes: [];
     in-out property <bool> is-updating: false;
     in-out property <float> update-progress: 0.0;
     in-out property <string> update-error: "";
@@ -468,8 +598,8 @@ export component AppWindow inherits Window {
     callback sign-in(string, string);
     callback register(string, string, string);
     callback check-status(string, string);
-    callback license-key-edited(string);
-    callback license-key-reveal-toggled(bool);
+    callback leave-pending(bool);
+    callback format-license-key(string, bool, bool) -> FormattedKey;
     callback sign-out();
     callback refresh-status();
     callback deactivate();
@@ -711,7 +841,7 @@ export component AppWindow inherits Window {
                 // -------------------------------------------------------------
                 // VIEW 1: AUTH VIEW
                 // -------------------------------------------------------------
-                if !root.is-authenticated && !root.needs-server-setup : VerticalLayout {
+                if !root.is-authenticated && !root.needs-server-setup && !root.is-pending : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
                     padding-left: 24px;
@@ -914,11 +1044,9 @@ export component AppWindow inherits Window {
                                     is-password: true;
                                     reveal <=> root.key-revealed;
                                     enabled: !root.is-busy;
-                                    edited(val) => {
-                                        root.license-key-edited(val);
-                                    }
-                                    reveal-toggled(rev) => {
-                                        root.license-key-reveal-toggled(rev);
+                                    format-as-license-key: true;
+                                    format-key(raw, rev, to-end) => {
+                                        return root.format-license-key(raw, rev, to-end);
                                     }
                                     accepted => {
                                         if !root.is-busy {
@@ -1009,6 +1137,250 @@ export component AppWindow inherits Window {
                 }
 
                 // -------------------------------------------------------------
+                // VIEW 1B: DEDICATED PENDING APPROVAL VIEW
+                // -------------------------------------------------------------
+                if !root.is-authenticated && !root.needs-server-setup && root.is-pending : VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 14px;
+                    padding-bottom: 24px;
+                    spacing: 0px;
+
+                    // Top bar (server link on left, theme toggle on right)
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 6px;
+                            background: psrv-ta.has-hover ? Theme.btn-ghost-hover : transparent;
+                            border-width: 1px;
+                            border-color: psrv-ta.has-hover ? Theme.border : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.accent;
+                                }
+
+                                Text {
+                                    text: root.server-host != "" ? root.server-host : "Server";
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                    max-width: 240px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            psrv-ta := TouchArea {
+                                enabled: !root.is-busy;
+                                mouse-cursor: root.is-busy ? default : pointer;
+                                clicked => { root.edit-server-url(); }
+                            }
+                        }
+
+                        ThemeToggle {
+                            clicked => { root.toggle-theme(); }
+                        }
+                    }
+
+                    // Centered pending approval container
+                    HorizontalLayout {
+                        alignment: center;
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            width: min(parent.width, 380px);
+                            alignment: center;
+                            spacing: 16px;
+
+                            // Minimal brand + status header
+                            VerticalLayout {
+                                spacing: 10px;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    BrandMark {
+                                        width: 44px;
+                                        height: 31px;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "Pending Approval";
+                                        font-size: 20px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        StatusPill {
+                                            label: "Waiting for activation";
+                                            tone: "pending";
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Pending account details card
+                            Rectangle {
+                                border-radius: 12px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+
+                                    if root.pending-username != "" : HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Username";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.pending-username;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    if root.pending-username != "" : Rectangle {
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Email";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.pending-email;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "License key";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.pending-key-masked;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            font-family: "Consolas";
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Status / feedback message (if present)
+                            if root.pending-message != "" : Rectangle {
+                                border-radius: 8px;
+                                border-width: 1px;
+                                background: root.auth-notice-kind == "error" ? Theme.red-bg : Theme.amber-bg;
+                                border-color: root.auth-notice-kind == "error" ? Theme.red-border : Theme.amber-border;
+
+                                VerticalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+
+                                    Text {
+                                        text: root.pending-message;
+                                        font-size: 12px;
+                                        color: root.auth-notice-kind == "error" ? Theme.red-text : Theme.amber-text;
+                                        wrap: word-wrap;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Primary action: Check Status
+                            PrimaryButton {
+                                label: root.is-busy ? "Checking..." : "Check Status";
+                                enabled: !root.is-busy;
+                                clicked => {
+                                    root.check-status(root.pending-email, "");
+                                }
+                            }
+
+                            // Go back options: Sign In or Register New Account
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    label: "Back to Sign In";
+                                    compact: true;
+                                    enabled: !root.is-busy;
+                                    clicked => { root.leave-pending(false); }
+                                }
+
+                                SecondaryButton {
+                                    horizontal-stretch: 1;
+                                    label: "Register New";
+                                    compact: true;
+                                    enabled: !root.is-busy;
+                                    clicked => { root.leave-pending(true); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
                 // VIEW 2: DASHBOARD VIEW
                 // -------------------------------------------------------------
                 if root.is-authenticated : HorizontalLayout {
@@ -1056,19 +1428,25 @@ export component AppWindow inherits Window {
                                 clicked => { root.toggle-theme(); }
                             }
 
-                            SecondaryButton {
+                            AvatarButton {
                                 y: (parent.height - self.height) / 2;
-                                label: "Sign Out";
-                                quiet: true;
-                                compact: true;
-                                width: 66px;
-                                enabled: !root.is-busy && !root.is-updating;
-                                clicked => { root.sign-out(); }
+                                initial: root.user-initial;
+                                active: root.show-user-panel;
+                                enabled: !root.is-updating;
+                                clicked => {
+                                    if !root.show-user-panel {
+                                        root.show-panel-key = false;
+                                        root.show-user-panel = true;
+                                    } else {
+                                        root.show-user-panel = false;
+                                        root.show-panel-key = false;
+                                    }
+                                }
                             }
                         }
 
-                        // Update Card
-                        Rectangle {
+                        // MAIN DASHBOARD: Update Card (shown when User Panel is closed)
+                        if !root.show-user-panel : Rectangle {
                             vertical-stretch: 1;
                             border-radius: 12px;
                             background: Theme.surface;
@@ -1079,13 +1457,85 @@ export component AppWindow inherits Window {
                                 padding: 18px;
                                 spacing: 14px;
 
-                                // Version & state row
-                                HorizontalLayout {
+                                // Version header row (comparison when update available, installed otherwise)
+                                if root.update-status == "available" : HorizontalLayout {
+                                    spacing: 10px;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Installed";
+                                                font-size: 10.5px;
+                                                font-weight: 500;
+                                                color: Theme.text-muted;
+                                            }
+                                            Text {
+                                                text: root.installed-version;
+                                                font-size: 17px;
+                                                font-weight: 600;
+                                                color: Theme.text-secondary;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "→";
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: bottom;
+                                        }
+
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Latest";
+                                                font-size: 10.5px;
+                                                font-weight: 500;
+                                                color: Theme.info-text;
+                                            }
+                                            Text {
+                                                text: root.latest-version != "" ? root.latest-version : "New";
+                                                font-size: 17px;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 24px;
+                                            border-radius: 6px;
+                                            background: Theme.info-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.info-border;
+
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                Text {
+                                                    text: root.is-updating ? "Updating" : "Update available";
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                    color: Theme.info-text;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.update-status != "available" : HorizontalLayout {
                                     spacing: 12px;
 
                                     VerticalLayout {
                                         horizontal-stretch: 1;
-                                        spacing: 3px;
+                                        spacing: 2px;
 
                                         Text {
                                             text: "Installed";
@@ -1107,24 +1557,27 @@ export component AppWindow inherits Window {
                                         Rectangle {
                                             height: 24px;
                                             border-radius: 6px;
-                                            background: root.update-available ? Theme.info-bg
-                                                : root.update-up-to-date ? Theme.green-bg
+                                            background: root.update-status == "latest" ? Theme.green-bg
+                                                : root.update-status == "error" ? Theme.red-bg
                                                 : Theme.surface-subtle;
                                             border-width: 1px;
-                                            border-color: root.update-available ? Theme.info-border
-                                                : root.update-up-to-date ? Theme.green-border
+                                            border-color: root.update-status == "latest" ? Theme.green-border
+                                                : root.update-status == "error" ? Theme.red-border
                                                 : Theme.border;
 
                                             HorizontalLayout {
                                                 padding-left: 10px;
                                                 padding-right: 10px;
                                                 Text {
-                                                    text: root.update-state-text;
+                                                    text: root.update-status == "latest" ? "Up to date"
+                                                        : root.update-status == "checking" ? "Checking..."
+                                                        : root.update-status == "error" ? "Check failed"
+                                                        : root.update-state-text;
                                                     font-size: 11.5px;
                                                     font-weight: 500;
                                                     vertical-alignment: center;
-                                                    color: root.update-available ? Theme.info-text
-                                                        : root.update-up-to-date ? Theme.green-text
+                                                    color: root.update-status == "latest" ? Theme.green-text
+                                                        : root.update-status == "error" ? Theme.red-text
                                                         : Theme.text-secondary;
                                                 }
                                             }
@@ -1132,104 +1585,318 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                // Slim progress bar (only visible while downloading/extracting)
-                                if root.is-updating : VerticalLayout {
-                                    spacing: 6px;
+                                if root.update-status != "available" : Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
 
-                                    Rectangle {
-                                        height: 4px;
-                                        border-radius: 2px;
-                                        background: Theme.surface-subtle;
-                                        clip: true;
+                                // STATE: CHECKING
+                                if root.update-status == "checking" : VerticalLayout {
+                                    vertical-stretch: 1;
+                                    alignment: center;
+                                    spacing: 12px;
 
+                                    HorizontalLayout {
+                                        alignment: center;
                                         Rectangle {
-                                            x: 0px;
-                                            y: 0px;
-                                            height: parent.height;
-                                            border-radius: 2px;
-                                            background: Theme.accent;
-                                            width: parent.width * max(0.02, min(1.0, root.update-progress));
+                                            width: 46px;
+                                            height: 46px;
+                                            border-radius: 23px;
+                                            background: Theme.surface-subtle;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+
+                                            Path {
+                                                width: 18px;
+                                                height: 18px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                viewbox-x: 0;
+                                                viewbox-y: 0;
+                                                viewbox-width: 14;
+                                                viewbox-height: 14;
+                                                stroke: Theme.text-secondary;
+                                                stroke-width: 1.45px;
+                                                fill: transparent;
+                                                commands: "M 12 7 C 12 9.76 9.76 12 7 12 C 4.24 12 2 9.76 2 7 C 2 4.24 4.24 2 7 2 C 8.85 2 10.46 3.0 11.33 4.5 M 11.6 1.8 L 11.6 4.7 L 8.7 4.7";
+                                            }
                                         }
                                     }
 
-                                    HorizontalLayout {
-                                        alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 4px;
                                         Text {
-                                            text: root.update-state-text;
-                                            font-size: 11.5px;
-                                            color: Theme.text-secondary;
+                                            text: "Checking for updates...";
+                                            font-size: 14.5px;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                            horizontal-alignment: center;
                                         }
                                         Text {
-                                            text: Math.round(max(0.0, min(1.0, root.update-progress)) * 100.0) + "%";
-                                            font-size: 11.5px;
-                                            font-weight: 500;
+                                            text: "Comparing your version with the latest release.";
+                                            font-size: 12px;
                                             color: Theme.text-secondary;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
 
-                                // Release notes (only visible when an update is available)
-                                if root.update-available && root.update-notes != "" : notes-box := Rectangle {
+                                // STATE: ALREADY ON LATEST VERSION
+                                if root.update-status == "latest" : VerticalLayout {
                                     vertical-stretch: 1;
-                                    min-height: 76px;
-                                    border-radius: 8px;
-                                    background: Theme.input-bg;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
+                                    alignment: center;
+                                    spacing: 12px;
 
-                                    ScrollView {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        content-width: notes-box.width - 2px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 48px;
+                                            height: 48px;
+                                            border-radius: 24px;
+                                            background: Theme.green-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.green-border;
+
+                                            Path {
+                                                width: 20px;
+                                                height: 20px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                viewbox-x: 0;
+                                                viewbox-y: 0;
+                                                viewbox-width: 18;
+                                                viewbox-height: 18;
+                                                stroke: Theme.green-text;
+                                                stroke-width: 2px;
+                                                fill: transparent;
+                                                commands: "M 3.8 9.4 L 7.4 13.0 L 14.4 5.2";
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: "You're on the latest version";
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.installed-version != "Not installed"
+                                                ? ("RustTube " + root.installed-version + " is up to date.")
+                                                : "No newer release is available right now.";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // STATE: IDLE
+                                if root.update-status == "idle" : VerticalLayout {
+                                    vertical-stretch: 1;
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "Ready to check updates";
+                                        font-size: 14.5px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: "Check to see if a newer release is available.";
+                                        font-size: 12px;
+                                        color: Theme.text-secondary;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // STATE: ERROR
+                                if root.update-status == "error" : VerticalLayout {
+                                    vertical-stretch: 1;
+                                    alignment: center;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        border-radius: 9px;
+                                        background: Theme.red-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.red-border;
 
                                         VerticalLayout {
-                                            padding: 11px;
-                                            width: notes-box.width - 2px;
+                                            padding: 13px;
+                                            spacing: 4px;
+
                                             Text {
-                                                text: root.update-notes;
+                                                text: "Couldn't check for updates";
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: Theme.red-text;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.update-error != "" ? root.update-error : "Please try again in a moment.";
                                                 font-size: 12px;
-                                                color: Theme.text-secondary;
+                                                color: Theme.red-text;
+                                                horizontal-alignment: center;
                                                 wrap: word-wrap;
                                             }
                                         }
                                     }
                                 }
 
-                                if !(root.update-available && root.update-notes != "") : Rectangle {
+                                // STATE: UPDATE AVAILABLE — What's New bullet list
+                                if root.update-status == "available" : VerticalLayout {
                                     vertical-stretch: 1;
-                                }
+                                    spacing: 8px;
 
-                                // Update error message (if any)
-                                if root.update-error != "" : Rectangle {
-                                    border-radius: 7px;
-                                    background: Theme.red-bg;
-                                    border-width: 1px;
-                                    border-color: Theme.red-border;
+                                    // Slim progress bar (only visible while downloading/extracting)
+                                    if root.is-updating : VerticalLayout {
+                                        spacing: 6px;
 
-                                    VerticalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        padding-top: 8px;
-                                        padding-bottom: 8px;
+                                        Rectangle {
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            background: Theme.surface-subtle;
+                                            clip: true;
 
+                                            Rectangle {
+                                                x: 0px;
+                                                y: 0px;
+                                                height: parent.height;
+                                                border-radius: 2px;
+                                                background: Theme.accent;
+                                                width: parent.width * max(0.02, min(1.0, root.update-progress));
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: root.update-state-text;
+                                                font-size: 11.5px;
+                                                color: Theme.text-secondary;
+                                            }
+                                            Text {
+                                                text: Math.round(max(0.0, min(1.0, root.update-progress)) * 100.0) + "%";
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                                color: Theme.text-secondary;
+                                            }
+                                        }
+                                    }
+
+                                    if root.release-notes.length > 0 : Text {
+                                        text: "WHAT'S NEW";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        letter-spacing: 0.6px;
+                                        color: Theme.text-muted;
+                                    }
+
+                                    if root.release-notes.length > 0 : notes-box := Rectangle {
+                                        vertical-stretch: 1;
+                                        min-height: 92px;
+                                        border-radius: 9px;
+                                        background: Theme.input-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        clip: true;
+
+                                        ScrollView {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            content-width: notes-box.width - 2px;
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 9px;
+                                                width: notes-box.width - 2px;
+
+                                                for item in root.release-notes : HorizontalLayout {
+                                                    spacing: 9px;
+
+                                                    VerticalLayout {
+                                                        padding-top: 6px;
+                                                        Rectangle {
+                                                            width: 5px;
+                                                            height: 5px;
+                                                            border-radius: 2.5px;
+                                                            background: Theme.accent;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: item;
+                                                        font-size: 12px;
+                                                        color: Theme.text;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.release-notes.length == 0 : VerticalLayout {
+                                        vertical-stretch: 1;
+                                        alignment: center;
                                         Text {
-                                            text: root.update-error;
-                                            font-size: 12px;
-                                            color: Theme.red-text;
-                                            wrap: word-wrap;
+                                            text: "A new release is ready to install.";
+                                            font-size: 12.5px;
+                                            color: Theme.text-secondary;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+
+                                    // Install error message (if download/extract failed)
+                                    if root.update-error != "" : Rectangle {
+                                        border-radius: 7px;
+                                        background: Theme.red-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.red-border;
+
+                                        VerticalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+
+                                            Text {
+                                                text: root.update-error;
+                                                font-size: 12px;
+                                                color: Theme.red-text;
+                                                wrap: word-wrap;
+                                            }
                                         }
                                     }
                                 }
 
-                                // Primary update button
-                                PrimaryButton {
+                                // Action button
+                                if root.update-status == "latest" : SecondaryButton {
+                                    label: "Check Again";
+                                    enabled: !root.is-busy && !root.is-updating;
+                                    clicked => {
+                                        root.check-updates();
+                                    }
+                                }
+
+                                if root.update-status != "latest" : PrimaryButton {
                                     label: root.is-updating ? "Installing..."
                                         : root.is-busy ? "Checking..."
-                                        : root.update-available ? "Install Update"
+                                        : root.update-status == "available" ? "Install Update"
+                                        : root.update-status == "error" ? "Try Again"
                                         : "Check for Updates";
                                     enabled: !root.is-busy && !root.is-updating;
                                     clicked => {
-                                        if root.update-available {
+                                        if root.update-status == "available" {
                                             root.install-update();
                                         } else {
                                             root.check-updates();
@@ -1261,53 +1928,136 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // License Footer Card
-                        Rectangle {
+                        // Slim Account Summary Footer (clicks open User Panel)
+                        if !root.show-user-panel : Rectangle {
+                            border-radius: 12px;
+                            background: acct-ta.has-hover ? Theme.btn-secondary-bg : Theme.surface;
+                            border-width: 1px;
+                            border-color: acct-ta.has-hover ? Theme.border-strong : Theme.border;
+
+                            HorizontalLayout {
+                                padding-left: 15px;
+                                padding-right: 14px;
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.user-name != "" ? root.user-name : root.user-email;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.device-usage + " · " + root.expiry-label;
+                                        font-size: 11.5px;
+                                        color: Theme.text-secondary;
+                                    }
+                                }
+
+                                Text {
+                                    text: "Account ›";
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            acct-ta := TouchArea {
+                                enabled: !root.is-updating;
+                                mouse-cursor: root.is-updating ? default : pointer;
+                                clicked => {
+                                    root.show-panel-key = false;
+                                    root.show-user-panel = true;
+                                }
+                            }
+                        }
+
+                        // USER PANEL (opened via top-right Avatar icon; license key hidden by default)
+                        if root.show-user-panel : Rectangle {
+                            vertical-stretch: 1;
                             border-radius: 12px;
                             background: Theme.surface;
                             border-width: 1px;
                             border-color: Theme.border;
 
                             VerticalLayout {
-                                padding: 15px;
-                                spacing: 12px;
+                                padding: 18px;
+                                spacing: 14px;
 
-                                // Summary grid
+                                // User header
                                 HorizontalLayout {
                                     spacing: 12px;
 
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 2px;
+                                    Rectangle {
+                                        width: 40px;
+                                        height: 40px;
+                                        border-radius: 20px;
+                                        background: Theme.accent;
+
                                         Text {
-                                            text: root.user-email;
-                                            font-size: 12.5px;
-                                            font-weight: 500;
-                                            color: Theme.text;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: root.device-usage;
-                                            font-size: 11.5px;
-                                            color: Theme.text-secondary;
+                                            text: root.user-initial != "" ? root.user-initial : "U";
+                                            font-size: 16px;
+                                            font-weight: 600;
+                                            color: #FFFFFF;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
                                         }
                                     }
 
                                     VerticalLayout {
+                                        horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 2px;
+
                                         Text {
-                                            text: "Expires";
-                                            font-size: 10.5px;
-                                            color: Theme.text-muted;
-                                            horizontal-alignment: right;
+                                            text: root.user-name != "" ? root.user-name : "User";
+                                            font-size: 14.5px;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                            overflow: elide;
                                         }
                                         Text {
-                                            text: root.expiry-label;
+                                            text: root.user-email;
                                             font-size: 12px;
-                                            font-weight: 500;
-                                            color: Theme.text;
-                                            horizontal-alignment: right;
+                                            color: Theme.text-secondary;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 7px;
+                                        background: pclose-ta.has-hover ? Theme.btn-ghost-hover : transparent;
+
+                                        Path {
+                                            width: 10px;
+                                            height: 10px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            viewbox-x: 0;
+                                            viewbox-y: 0;
+                                            viewbox-width: 10;
+                                            viewbox-height: 10;
+                                            stroke: pclose-ta.has-hover ? Theme.text : Theme.text-secondary;
+                                            stroke-width: 1.4px;
+                                            fill: transparent;
+                                            commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+                                        }
+
+                                        pclose-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.show-user-panel = false;
+                                                root.show-panel-key = false;
+                                            }
                                         }
                                     }
                                 }
@@ -1317,24 +2067,209 @@ export component AppWindow inherits Window {
                                     background: Theme.border;
                                 }
 
-                                HorizontalLayout {
+                                // User Info section
+                                VerticalLayout {
                                     spacing: 8px;
 
-                                    SecondaryButton {
-                                        horizontal-stretch: 1;
-                                        label: "Refresh Status";
-                                        compact: true;
-                                        enabled: !root.is-busy && !root.is-updating;
-                                        clicked => { root.refresh-status(); }
+                                    Text {
+                                        text: "USER INFO";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        letter-spacing: 0.6px;
+                                        color: Theme.text-muted;
                                     }
 
-                                    SecondaryButton {
-                                        horizontal-stretch: 1;
-                                        label: "Deactivate PC";
-                                        compact: true;
-                                        danger: true;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Name";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        Text {
+                                            text: root.user-name != "" ? root.user-name : "—";
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Email";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        Text {
+                                            text: root.user-email;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+
+                                // License Info section
+                                VerticalLayout {
+                                    spacing: 9px;
+
+                                    Text {
+                                        text: "LICENSE INFO";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        letter-spacing: 0.6px;
+                                        color: Theme.text-muted;
+                                    }
+
+                                    // Hidden-by-default License Key row with Show/Hide Eye icon
+                                    Rectangle {
+                                        height: 36px;
+                                        border-radius: 8px;
+                                        background: Theme.input-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+
+                                        HorizontalLayout {
+                                            padding-left: 11px;
+                                            padding-right: 5px;
+                                            spacing: 8px;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: root.show-panel-key
+                                                    ? root.panel-license-key-formatted
+                                                    : root.panel-license-key-masked;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                font-family: "Consolas";
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            Rectangle {
+                                                width: 28px;
+                                                height: 26px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 5px;
+                                                background: peye-ta.has-hover ? Theme.btn-ghost-hover : transparent;
+
+                                                EyeIcon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    revealed: root.show-panel-key;
+                                                    stroke-color: root.show-panel-key ? Theme.text : Theme.text-muted;
+                                                }
+
+                                                peye-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.show-panel-key = !root.show-panel-key;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Status";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        StatusPill {
+                                            label: root.status-label;
+                                            tone: root.status-tone;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Devices";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        Text {
+                                            text: root.device-usage;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "Expires";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        Text {
+                                            text: root.expiry-label;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            horizontal-alignment: right;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                }
+
+                                // Bottom action bar: Deactivate + Sign Out on left, Refresh icon on bottom-right
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        SecondaryButton {
+                                            label: "Deactivate PC";
+                                            quiet: true;
+                                            danger: true;
+                                            compact: true;
+                                            width: 98px;
+                                            height: 32px;
+                                            enabled: !root.is-busy && !root.is-updating;
+                                            clicked => { root.deactivate(); }
+                                        }
+
+                                        SecondaryButton {
+                                            label: "Sign Out";
+                                            quiet: true;
+                                            compact: true;
+                                            width: 72px;
+                                            height: 32px;
+                                            enabled: !root.is-busy && !root.is-updating;
+                                            clicked => { root.sign-out(); }
+                                        }
+                                    }
+
+                                    RefreshIconButton {
                                         enabled: !root.is-busy && !root.is-updating;
-                                        clicked => { root.deactivate(); }
+                                        clicked => { root.refresh-status(); }
                                     }
                                 }
                             }

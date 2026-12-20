@@ -99,10 +99,12 @@ pub struct UpdateCheckResponse {
     pub update_available: bool,
     #[serde(default)]
     pub history_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "latest_version")]
     pub version: Option<String>,
+    #[serde(default, alias = "release_notes")]
+    pub notes: Option<serde_json::Value>,
     #[serde(default)]
-    pub notes: Option<String>,
+    pub release: Option<serde_json::Value>,
     #[serde(default)]
     pub data: Option<UpdatePayload>,
 }
@@ -370,6 +372,21 @@ pub fn check_updates(
     }
 
     let err_body = parse_error_body(&body_text);
+    if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
+        if err_body.error.as_deref() == Some("verification_pending") {
+            return Err(ApiError::Pending(
+                err_body
+                    .message
+                    .unwrap_or_else(|| "Awaiting admin approval.".to_string()),
+            ));
+        }
+        return Err(ApiError::Message(
+            err_body
+                .message
+                .unwrap_or_else(|| "License verification required.".to_string()),
+        ));
+    }
+
     Err(ApiError::Message(
         err_body
             .message
