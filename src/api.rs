@@ -288,8 +288,44 @@ pub fn login(licence_key: &str, req: &LoginRequest<'_>) -> Result<LoginResponse,
                 Err(ApiError::Message(msg))
             }
             Some("licence_expired") => Err(ApiError::Message("License has expired.".to_string())),
+            Some("licence_suspended") | Some("account_suspended") | Some("suspended") => {
+                Err(ApiError::Message(
+                    err_body
+                        .message
+                        .unwrap_or_else(|| "Account is suspended. Contact support.".to_string()),
+                ))
+            }
+            Some("licence_rejected") | Some("account_rejected") | Some("rejected") => {
+                Err(ApiError::Message(
+                    err_body
+                        .message
+                        .unwrap_or_else(|| "Registration was rejected.".to_string()),
+                ))
+            }
+            Some("licence_revoked") | Some("account_revoked") | Some("revoked") => {
+                Err(ApiError::Message(
+                    err_body
+                        .message
+                        .unwrap_or_else(|| "License has been revoked.".to_string()),
+                ))
+            }
             Some("licence_not_active") => {
-                Err(ApiError::Message("License is not active.".to_string()))
+                let status_msg = match err_body
+                    .status
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("suspended") => "Account is suspended. Contact support.",
+                    Some("rejected") => "Registration was rejected.",
+                    Some("revoked") => "License has been revoked.",
+                    _ => "License is not active.",
+                };
+                Err(ApiError::Message(
+                    err_body
+                        .message
+                        .unwrap_or_else(|| status_msg.to_string()),
+                ))
             }
             Some("invalid_licence_key") => {
                 Err(ApiError::Message("Invalid license key.".to_string()))
@@ -380,10 +416,19 @@ pub fn check_updates(
                     .unwrap_or_else(|| "Awaiting admin approval.".to_string()),
             ));
         }
+        let fallback = match err_body
+            .status
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("suspended") => "Account is suspended. Contact support.",
+            Some("rejected") => "Registration was rejected.",
+            Some("revoked") => "License has been revoked.",
+            _ => "License verification required.",
+        };
         return Err(ApiError::Message(
-            err_body
-                .message
-                .unwrap_or_else(|| "License verification required.".to_string()),
+            err_body.message.unwrap_or_else(|| fallback.to_string()),
         ));
     }
 

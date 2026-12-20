@@ -83,6 +83,18 @@ fn main() -> ExitCode {
     let dot_max_devices = dot_cfg.max_devices;
 
     ui.set_dark_theme(dark_theme);
+    ui.set_manager_version(SharedString::from(concat!("v", env!("CARGO_PKG_VERSION"))));
+    if let Some(author) = dot_cfg.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ui.set_author_name(SharedString::from(author));
+    }
+    if let Some(support) = dot_cfg
+        .support_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        ui.set_support_email(SharedString::from(support));
+    }
     ui.set_installed_version(SharedString::from(config::display_version(&installed_ver)));
     ui.set_email_input(SharedString::from(&saved_email));
     ui.set_license_key_input(SharedString::from(&saved_key));
@@ -1294,6 +1306,9 @@ fn format_status(raw: &str) -> (&'static str, &'static str) {
     match raw.trim().to_ascii_lowercase().as_str() {
         "active" => ("Active", "active"),
         "pending" => ("Pending", "pending"),
+        "suspended" => ("Suspended", "suspended"),
+        "rejected" => ("Rejected", "rejected"),
+        "revoked" => ("Revoked", "revoked"),
         "expired" => ("Expired", "expired"),
         _ => ("Inactive", "inactive"),
     }

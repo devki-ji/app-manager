@@ -54,6 +54,8 @@ pub struct SavedDotConfig {
     pub expires_at: Option<String>,
     pub active_devices: Option<u32>,
     pub max_devices: Option<u32>,
+    pub author: Option<String>,
+    pub support_email: Option<String>,
 }
 
 /// Fields persisted to `.config` after a successful `/v1/license/login` validation.
@@ -220,6 +222,8 @@ pub fn load_dot_config() -> SavedDotConfig {
             "expires_at" => cfg.expires_at = Some(val.to_string()),
             "active_devices" => cfg.active_devices = val.parse::<u32>().ok(),
             "max_devices" => cfg.max_devices = val.parse::<u32>().ok(),
+            "author" => cfg.author = Some(val.to_string()),
+            "support_email" => cfg.support_email = Some(val.to_string()),
             _ => {}
         }
     }
