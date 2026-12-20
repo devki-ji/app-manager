@@ -742,7 +742,7 @@ export component AppWindow inherits Window {
                 // -------------------------------------------------------------
                 // VIEW 0: FIRST-RUN SERVER SETUP (when `.config` is missing)
                 // -------------------------------------------------------------
-                if !root.is-authenticated && root.needs-server-setup : VerticalLayout {
+                if !root.show-help-dialog && !root.is-authenticated && root.needs-server-setup : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
                     padding-left: 24px;
@@ -866,7 +866,7 @@ export component AppWindow inherits Window {
                 // -------------------------------------------------------------
                 // VIEW 1: AUTH VIEW
                 // -------------------------------------------------------------
-                if !root.is-authenticated && !root.needs-server-setup && !root.is-pending : VerticalLayout {
+                if !root.show-help-dialog && !root.is-authenticated && !root.needs-server-setup && !root.is-pending : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
                     padding-left: 24px;
@@ -1164,7 +1164,7 @@ export component AppWindow inherits Window {
                 // -------------------------------------------------------------
                 // VIEW 1B: DEDICATED PENDING APPROVAL VIEW
                 // -------------------------------------------------------------
-                if !root.is-authenticated && !root.needs-server-setup && root.is-pending : VerticalLayout {
+                if !root.show-help-dialog && !root.is-authenticated && !root.needs-server-setup && root.is-pending : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
                     padding-left: 24px;
@@ -1408,7 +1408,7 @@ export component AppWindow inherits Window {
                 // -------------------------------------------------------------
                 // VIEW 2: DASHBOARD VIEW
                 // -------------------------------------------------------------
-                if root.is-authenticated : HorizontalLayout {
+                if !root.show-help-dialog && root.is-authenticated : HorizontalLayout {
                     width: parent.width;
                     height: parent.height;
                     alignment: center;
@@ -1984,12 +1984,27 @@ export component AppWindow inherits Window {
                                         alignment: center;
                                         spacing: 2px;
 
-                                        Text {
-                                            text: root.user-name != "" ? root.user-name : "User";
-                                            font-size: 14.5px;
-                                            font-weight: 600;
-                                            color: Theme.text;
-                                            overflow: elide;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                text: root.user-name != "" ? root.user-name : "User";
+                                                font-size: 14.5px;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+
+                                            StatusPill {
+                                                y: (parent.height - self.height) / 2;
+                                                label: root.status-label;
+                                                tone: root.status-tone;
+                                            }
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                            }
                                         }
                                         Text {
                                             text: root.user-email;
@@ -2156,21 +2171,6 @@ export component AppWindow inherits Window {
                                         alignment: space-between;
                                         spacing: 12px;
                                         Text {
-                                            text: "Status";
-                                            font-size: 12px;
-                                            color: Theme.text-secondary;
-                                            vertical-alignment: center;
-                                        }
-                                        StatusPill {
-                                            label: root.status-label;
-                                            tone: root.status-tone;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        spacing: 12px;
-                                        Text {
                                             text: "Devices";
                                             font-size: 12px;
                                             color: Theme.text-secondary;
@@ -2246,91 +2246,116 @@ export component AppWindow inherits Window {
                     }
                 }
                 // -------------------------------------------------------------
-                // HELP / ABOUT OVERLAY (Author info & Support email)
+                // VIEW 3: HELP & SUPPORT PAGE (Author info & Support email)
                 // -------------------------------------------------------------
-                if root.show-help-dialog : Rectangle {
+                if root.show-help-dialog : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
-                    background: Theme.dark ? rgba(0, 0, 0, 0.56) : rgba(15, 23, 42, 0.28);
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 14px;
+                    padding-bottom: 20px;
+                    spacing: 14px;
 
-                    TouchArea {
-                        width: parent.width;
-                        height: parent.height;
-                        clicked => { root.show-help-dialog = false; }
+                    // Top bar with Back button on top-left and theme toggle on right
+                    HorizontalLayout {
+                        height: 34px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            width: 74px;
+                            height: 30px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 7px;
+                            background: hback-ta.has-hover ? Theme.btn-ghost-hover : transparent;
+                            border-width: 1px;
+                            border-color: hback-ta.has-hover ? Theme.border : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                Path {
+                                    width: 7px;
+                                    height: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 9;
+                                    viewbox-height: 12;
+                                    stroke: hback-ta.has-hover ? Theme.text : Theme.text-secondary;
+                                    stroke-width: 1.6px;
+                                    fill: transparent;
+                                    commands: "M 7 1.5 L 2 6 L 7 10.5";
+                                }
+
+                                Text {
+                                    text: "Back";
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: hback-ta.has-hover ? Theme.text : Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            hback-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-help-dialog = false; }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
+                        ThemeToggle {
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.toggle-theme(); }
+                        }
                     }
 
+                    // Full-page Help & Support card
                     Rectangle {
-                        width: 320px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
+                        vertical-stretch: 1;
                         border-radius: 12px;
                         background: Theme.surface;
                         border-width: 1px;
-                        border-color: Theme.border-strong;
-                        drop-shadow-blur: 18px;
-                        drop-shadow-color: rgba(0, 0, 0, 0.35);
-                        drop-shadow-offset-y: 6px;
-
-                        // Swallow clicks inside the dialog card so backdrop doesn't close it
-                        TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                        }
+                        border-color: Theme.border;
 
                         VerticalLayout {
-                            padding: 18px;
-                            spacing: 14px;
+                            padding: 22px;
+                            spacing: 18px;
 
-                            HorizontalLayout {
+                            // Brand & heading
+                            VerticalLayout {
                                 spacing: 10px;
+                                alignment: center;
 
-                                BrandMark {
-                                    width: 34px;
-                                    height: 24px;
-                                    y: (parent.height - self.height) / 2;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    BrandMark {
+                                        width: 44px;
+                                        height: 31px;
+                                    }
                                 }
 
                                 VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 1px;
+                                    spacing: 3px;
                                     Text {
                                         text: "RustTube Manager";
-                                        font-size: 14px;
+                                        font-size: 18px;
                                         font-weight: 600;
                                         color: Theme.text;
+                                        horizontal-alignment: center;
                                     }
                                     Text {
                                         text: "About & Support";
-                                        font-size: 11.5px;
+                                        font-size: 12px;
+                                        font-weight: 500;
                                         color: Theme.text-secondary;
-                                    }
-                                }
-
-                                Rectangle {
-                                    width: 26px;
-                                    height: 26px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 6px;
-                                    background: hclose-ta.has-hover ? Theme.btn-ghost-hover : transparent;
-
-                                    Path {
-                                        width: 9px;
-                                        height: 9px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        viewbox-x: 0;
-                                        viewbox-y: 0;
-                                        viewbox-width: 9;
-                                        viewbox-height: 9;
-                                        stroke: hclose-ta.has-hover ? Theme.text : Theme.text-secondary;
-                                        stroke-width: 1.35px;
-                                        fill: transparent;
-                                        commands: "M 1 1 L 8 8 M 8 1 L 1 8";
-                                    }
-
-                                    hclose-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.show-help-dialog = false; }
+                                        horizontal-alignment: center;
                                     }
                                 }
                             }
@@ -2340,66 +2365,103 @@ export component AppWindow inherits Window {
                                 background: Theme.border;
                             }
 
+                            // Properly aligned Author / Support / Version rows
                             VerticalLayout {
                                 spacing: 10px;
 
                                 HorizontalLayout {
-                                    alignment: space-between;
+                                    height: 28px;
                                     spacing: 12px;
+
                                     Text {
+                                        width: 76px;
                                         text: "Author";
-                                        font-size: 12px;
+                                        font-size: 12.5px;
                                         color: Theme.text-secondary;
+                                        horizontal-alignment: left;
+                                        vertical-alignment: center;
                                     }
                                     Text {
+                                        horizontal-stretch: 1;
                                         text: root.author-name;
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         color: Theme.text;
                                         horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
 
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+
                                 HorizontalLayout {
-                                    alignment: space-between;
+                                    height: 28px;
                                     spacing: 12px;
+
                                     Text {
+                                        width: 76px;
                                         text: "Support";
-                                        font-size: 12px;
+                                        font-size: 12.5px;
                                         color: Theme.text-secondary;
+                                        horizontal-alignment: left;
+                                        vertical-alignment: center;
                                     }
                                     Text {
+                                        horizontal-stretch: 1;
                                         text: root.support-email;
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         color: Theme.accent;
                                         horizontal-alignment: right;
+                                        vertical-alignment: center;
                                         overflow: elide;
                                     }
                                 }
 
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+
                                 HorizontalLayout {
-                                    alignment: space-between;
+                                    height: 28px;
                                     spacing: 12px;
+
                                     Text {
+                                        width: 76px;
                                         text: "Version";
-                                        font-size: 12px;
+                                        font-size: 12.5px;
                                         color: Theme.text-secondary;
+                                        horizontal-alignment: left;
+                                        vertical-alignment: center;
                                     }
                                     Text {
+                                        horizontal-stretch: 1;
                                         text: root.manager-version;
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         color: Theme.text;
                                         horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
                             }
 
-                            SecondaryButton {
-                                label: "Close";
-                                compact: true;
-                                clicked => { root.show-help-dialog = false; }
+                            Rectangle {
+                                vertical-stretch: 1;
+                            }
+
+                            Text {
+                                text: "For license activation, renewals, or technical assistance, contact support using the email above.";
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
                             }
                         }
                     }

@@ -417,6 +417,18 @@ pub fn write_dot_config_version(new_version: &str) -> Result<(), String> {
     update_dot_config(&[("version", normalized)], &[])
 }
 
+/// Updates only the `status` entry inside `.config`, preserving all other keys.
+pub fn update_dot_config_status(new_status: &str) -> Result<(), String> {
+    if !dot_config_exists() {
+        return Ok(());
+    }
+    let normalized = new_status.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Ok(());
+    }
+    update_dot_config(&[("status", &normalized)], &[])
+}
+
 /// Removes validated license/user fields from `.config` while preserving `MAIN_WORKER` and `version`.
 pub fn clear_validated_from_dot_config() -> Result<(), String> {
     if !dot_config_exists() {

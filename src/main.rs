@@ -664,6 +664,20 @@ fn wire_dashboard_callbacks(ui: &AppWindow, session: &Arc<Mutex<AppSession>>) {
                             let _ = config::save_state(&state);
                             show_pending_view(&window, &pending_name, &email, &key, &msg, false);
                         }
+                        Err(ApiError::StatusChanged { status, .. }) => {
+                            lock_session(&session_bg).pending_update = None;
+                            apply_account_status(&window, &status);
+                            let (label, _) = format_status(&status);
+                            window.set_update_available(false);
+                            window.set_update_up_to_date(false);
+                            window.set_update_status(SharedString::from("idle"));
+                            window.set_latest_version(SharedString::default());
+                            window.set_release_notes(ModelRc::default());
+                            window.set_update_error(SharedString::default());
+                            window.set_update_state_text(SharedString::from(label));
+                            window.set_dashboard_notice(SharedString::default());
+                            window.set_dashboard_notice_error(false);
+                        }
                         Err(err) => {
                             window.set_dashboard_notice(SharedString::from(err.display_message()));
                             window.set_dashboard_notice_error(true);
@@ -937,6 +951,19 @@ fn run_login_task(
                         window.set_auth_notice_message(SharedString::from(msg));
                     }
                 }
+                Err(ApiError::StatusChanged { status, message }) => {
+                    apply_account_status(&window, &status);
+                    window.set_is_authenticated(false);
+                    if window.get_is_pending() {
+                        window.set_auth_notice_kind(SharedString::from("error"));
+                        window.set_pending_message(SharedString::from(message));
+                    } else {
+                        let (label, _) = format_status(&status);
+                        window.set_auth_notice_kind(SharedString::from("error"));
+                        window.set_auth_notice_title(SharedString::from(label));
+                        window.set_auth_notice_message(SharedString::from(message));
+                    }
+                }
                 Err(err) => {
                     window.set_is_authenticated(false);
                     if window.get_is_pending() {
@@ -994,6 +1021,14 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
 
             match result {
                 Ok(resp) => {
+                    if let Some(status) = resp
+                        .status
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        apply_account_status(&window, status);
+                    }
                     if !resp.update_available {
                         lock_session(&session).pending_update = None;
                         window.set_update_available(false);
@@ -1071,6 +1106,20 @@ fn run_update_check_task(weak: Weak<AppWindow>, session: Arc<Mutex<AppSession>>)
                     state.status = Some("pending".to_string());
                     let _ = config::save_state(&state);
                     show_pending_view(&window, &pending_name, &pending_email, &key, &msg, false);
+                }
+                Err(ApiError::StatusChanged { status, .. }) => {
+                    lock_session(&session).pending_update = None;
+                    apply_account_status(&window, &status);
+                    let (label, _) = format_status(&status);
+                    window.set_update_available(false);
+                    window.set_update_up_to_date(false);
+                    window.set_update_status(SharedString::from("idle"));
+                    window.set_latest_version(SharedString::default());
+                    window.set_release_notes(ModelRc::default());
+                    window.set_update_state_text(SharedString::from(label));
+                    window.set_update_error(SharedString::default());
+                    window.set_dashboard_notice(SharedString::default());
+                    window.set_dashboard_notice_error(false);
                 }
                 Err(err) => {
                     window.set_update_available(false);
@@ -1208,6 +1257,18 @@ fn show_pending_view(
     window.set_pending_key_masked(SharedString::from(mask_license_key_partial(key)));
     window.set_pending_message(SharedString::from(message));
     window.set_auth_notice_kind(SharedString::from(if is_error { "error" } else { "pending" }));
+}
+
+fn apply_account_status(window: &AppWindow, raw_status: &str) {
+    let normalized = raw_status.trim().to_ascii_lowercase();
+    let (label, tone) = format_status(&normalized);
+    window.set_status_label(SharedString::from(label));
+    window.set_status_tone(SharedString::from(tone));
+
+    let mut state = config::load_state();
+    state.status = Some(normalized.clone());
+    let _ = config::save_state(&state);
+    let _ = config::update_dot_config_status(&normalized);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8,6 +8,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub enum ApiError {
     Pending(String),
+    StatusChanged { status: String, message: String },
     AlreadyActive(String),
     Offline(String),
     Message(String),
@@ -20,6 +21,7 @@ impl ApiError {
             | ApiError::AlreadyActive(m)
             | ApiError::Offline(m)
             | ApiError::Message(m) => m.as_str(),
+            ApiError::StatusChanged { message, .. } => message.as_str(),
         }
     }
 }
@@ -106,6 +108,8 @@ pub struct UpdateCheckResponse {
     #[serde(default)]
     pub release: Option<serde_json::Value>,
     #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
     pub data: Option<UpdatePayload>,
 }
 
@@ -183,6 +187,61 @@ fn parse_error_body(text: &str) -> ErrorBody {
         active_devices: None,
         max_devices: None,
     })
+}
+
+/// Extracts a normalized account status and fallback message from an API error body.
+/// Checks explicit `status` first, then `error` code (handling both UK and US spellings).
+fn detect_account_status(err_body: &ErrorBody) -> Option<(&'static str, &'static str)> {
+    if let Some(s) = err_body.status.as_deref() {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => return Some(("pending", "Awaiting admin approval.")),
+            "suspended" => return Some(("suspended", "Account is suspended. Contact support.")),
+            "rejected" => return Some(("rejected", "Registration was rejected.")),
+            "revoked" => return Some(("revoked", "License has been revoked.")),
+            "expired" => return Some(("expired", "License has expired.")),
+            "inactive" => return Some(("inactive", "License is not active.")),
+            _ => {}
+        }
+    }
+
+    if let Some(e) = err_body.error.as_deref() {
+        match e.trim().to_ascii_lowercase().as_str() {
+            "verification_pending" => return Some(("pending", "Awaiting admin approval.")),
+            "licence_suspended" | "license_suspended" | "account_suspended" | "suspended" => {
+                return Some(("suspended", "Account is suspended. Contact support."));
+            }
+            "licence_rejected" | "license_rejected" | "account_rejected" | "rejected" => {
+                return Some(("rejected", "Registration was rejected."));
+            }
+            "licence_revoked" | "license_revoked" | "account_revoked" | "revoked" => {
+                return Some(("revoked", "License has been revoked."));
+            }
+            "licence_expired" | "license_expired" | "expired" => {
+                return Some(("expired", "License has expired."));
+            }
+            "licence_not_active" | "license_not_active" | "account_inactive" | "inactive" => {
+                return Some(("inactive", "License is not active."));
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+fn status_to_api_error(status_key: &'static str, fallback: &'static str, server_msg: Option<String>) -> ApiError {
+    let message = server_msg
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| fallback.to_string());
+    if status_key == "pending" {
+        ApiError::Pending(message)
+    } else {
+        ApiError::StatusChanged {
+            status: status_key.to_string(),
+            message,
+        }
+    }
 }
 
 /// POST /v1/license/register
@@ -272,12 +331,7 @@ pub fn login(licence_key: &str, req: &LoginRequest<'_>) -> Result<LoginResponse,
 
     let err_body = parse_error_body(&body_text);
     if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
-        return match err_body.error.as_deref() {
-            Some("verification_pending") => Err(ApiError::Pending(
-                err_body
-                    .message
-                    .unwrap_or_else(|| "Awaiting admin approval.".to_string()),
-            )),
+        match err_body.error.as_deref() {
             Some("max_devices_reached") => {
                 let msg = match (err_body.active_devices, err_body.max_devices) {
                     (Some(a), Some(m)) => {
@@ -285,60 +339,32 @@ pub fn login(licence_key: &str, req: &LoginRequest<'_>) -> Result<LoginResponse,
                     }
                     _ => "Device limit reached. Deactivate an existing PC first.".to_string(),
                 };
-                Err(ApiError::Message(msg))
-            }
-            Some("licence_expired") => Err(ApiError::Message("License has expired.".to_string())),
-            Some("licence_suspended") | Some("account_suspended") | Some("suspended") => {
-                Err(ApiError::Message(
-                    err_body
-                        .message
-                        .unwrap_or_else(|| "Account is suspended. Contact support.".to_string()),
-                ))
-            }
-            Some("licence_rejected") | Some("account_rejected") | Some("rejected") => {
-                Err(ApiError::Message(
-                    err_body
-                        .message
-                        .unwrap_or_else(|| "Registration was rejected.".to_string()),
-                ))
-            }
-            Some("licence_revoked") | Some("account_revoked") | Some("revoked") => {
-                Err(ApiError::Message(
-                    err_body
-                        .message
-                        .unwrap_or_else(|| "License has been revoked.".to_string()),
-                ))
-            }
-            Some("licence_not_active") => {
-                let status_msg = match err_body
-                    .status
-                    .as_deref()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("suspended") => "Account is suspended. Contact support.",
-                    Some("rejected") => "Registration was rejected.",
-                    Some("revoked") => "License has been revoked.",
-                    _ => "License is not active.",
-                };
-                Err(ApiError::Message(
-                    err_body
-                        .message
-                        .unwrap_or_else(|| status_msg.to_string()),
-                ))
+                return Err(ApiError::Message(msg));
             }
             Some("invalid_licence_key") => {
-                Err(ApiError::Message("Invalid license key.".to_string()))
+                return Err(ApiError::Message("Invalid license key.".to_string()));
             }
-            Some("email_mismatch") => Err(ApiError::Message(
-                "Email does not match this license key.".to_string(),
-            )),
-            _ => Err(ApiError::Message(
-                err_body
-                    .message
-                    .unwrap_or_else(|| "Invalid email or license key.".to_string()),
-            )),
-        };
+            Some("email_mismatch") => {
+                return Err(ApiError::Message(
+                    "Email does not match this license key.".to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        if let Some((status_key, fallback)) = detect_account_status(&err_body) {
+            return Err(status_to_api_error(status_key, fallback, err_body.message));
+        }
+
+        return Err(ApiError::Message(
+            err_body
+                .message
+                .unwrap_or_else(|| "Invalid email or license key.".to_string()),
+        ));
+    }
+
+    if let Some((status_key, fallback)) = detect_account_status(&err_body) {
+        return Err(status_to_api_error(status_key, fallback, err_body.message));
     }
 
     Err(ApiError::Message(
@@ -408,27 +434,15 @@ pub fn check_updates(
     }
 
     let err_body = parse_error_body(&body_text);
+    if let Some((status_key, fallback)) = detect_account_status(&err_body) {
+        return Err(status_to_api_error(status_key, fallback, err_body.message));
+    }
+
     if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
-        if err_body.error.as_deref() == Some("verification_pending") {
-            return Err(ApiError::Pending(
-                err_body
-                    .message
-                    .unwrap_or_else(|| "Awaiting admin approval.".to_string()),
-            ));
-        }
-        let fallback = match err_body
-            .status
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("suspended") => "Account is suspended. Contact support.",
-            Some("rejected") => "Registration was rejected.",
-            Some("revoked") => "License has been revoked.",
-            _ => "License verification required.",
-        };
         return Err(ApiError::Message(
-            err_body.message.unwrap_or_else(|| fallback.to_string()),
+            err_body
+                .message
+                .unwrap_or_else(|| "License verification required.".to_string()),
         ));
     }
 
